@@ -953,6 +953,7 @@ std::vector<ParameterTraits> const& ExtraServerParameterTraits(ServerProtocol pr
 		{
 			static std::vector<ParameterTraits> const ret = []() {
 				std::vector<ParameterTraits> ret;
+				ret.emplace_back(ParameterTraits{"ssh_certificate_file", ParameterSection::extra, ParameterTraits::optional | ParameterTraits::custom | ParameterTraits::content_transparent, std::wstring(), std::wstring()});
 				ret.emplace_back(ParameterTraits{"allow_non_crlf_identification_string", ParameterSection::extra, ParameterTraits::optional | ParameterTraits::custom | ParameterTraits::content_transparent, std::wstring(), std::wstring()});
 				ret.emplace_back(ParameterTraits{"allow_agent_keys_of_unknown_type", ParameterSection::extra, ParameterTraits::optional | ParameterTraits::custom | ParameterTraits::content_transparent, std::wstring(), std::wstring()});
 				ret.emplace_back(ParameterTraits{"ignore_unknown_flags_in_attributes", ParameterSection::extra, ParameterTraits::optional | ParameterTraits::custom, std::wstring(), std::wstring()});

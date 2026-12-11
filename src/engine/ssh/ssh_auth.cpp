@@ -4,13 +4,138 @@
 #include "../../include/engine_options.h"
 #include "../engineprivate.h"
 
+#include <libfilezilla/encode.hpp>
+
 #include <algorithm>
 
 #ifdef HAVE_CONFIG_H
 #include "config.h"
 #endif
 
+struct SshUserCertificate
+{
+	std::string blob_;
+	std::string public_key_blob_;
+	std::string_view key_algorithm_;
+};
+
 namespace {
+
+constexpr auto certificate_suffix = "-cert-v01@openssh.com"sv;
+
+std::optional<std::string_view> read_ssh_string(std::string_view& data)
+{
+	if (data.size() < 4) {
+		return {};
+	}
+	uint32_t length{};
+	for (unsigned char byte : data.substr(0, 4)) {
+		length = (length << 8) | byte;
+	}
+	if (length > data.size() - 4) {
+		return {};
+	}
+	auto value = data.substr(4, length);
+	data.remove_prefix(4 + length);
+	return value;
+}
+
+std::shared_ptr<SshUserCertificate const> parse_user_certificate(std::string_view data)
+{
+	auto tokens = fz::strtokenizer(data, " \t\r\n"sv, true);
+	auto it = tokens.begin();
+	if (it == tokens.end()) {
+		return {};
+	}
+	auto const type = *it++;
+	if (it == tokens.end() || !fz::ends_with(type, certificate_suffix)) {
+		return {};
+	}
+
+	// Match the algorithms supported by both OpenSSH certificates and fzssh file keys.
+	constexpr std::string_view algorithms[] = {"ssh-ed25519"sv, "ssh-rsa"sv, "ecdsa-sha2-nistp256"sv, "ecdsa-sha2-nistp384"sv, "ecdsa-sha2-nistp521"sv};
+	auto const algorithm = std::find(std::begin(algorithms), std::end(algorithms), type.substr(0, type.size() - certificate_suffix.size()));
+	if (algorithm == std::end(algorithms)) {
+		return {};
+	}
+	auto const key_algorithm = *algorithm;
+
+	auto blob = fz::base64_decode_s(*it);
+	std::string_view fields(blob);
+	if (read_ssh_string(fields) != type || !read_ssh_string(fields)) {
+		return {};
+	}
+
+	// The certificate contains the plain public key fields after its nonce.
+	auto const key_fields = fields;
+	if (!read_ssh_string(fields) || (key_algorithm != "ssh-ed25519"sv && !read_ssh_string(fields))) {
+		return {};
+	}
+	constexpr auto user_certificate_type = "\0\0\0\1"sv;
+	if (fields.size() < 12 || fields.substr(8, 4) != user_certificate_type) {
+		return {};
+	}
+	std::string public_key_blob(4, '\0');
+	public_key_blob.back() = static_cast<char>(key_algorithm.size());
+	public_key_blob += key_algorithm;
+	public_key_blob += key_fields.substr(0, key_fields.size() - fields.size());
+
+	// Check the remaining field boundaries. The SSH server validates certificate policy and trust.
+	fields.remove_prefix(12); // Serial and certificate type
+	if (!read_ssh_string(fields) || !read_ssh_string(fields) || fields.size() < 16) {
+		return {};
+	}
+	fields.remove_prefix(16); // Validity interval
+	for (int i = 0; i < 5; ++i) { // Options, extensions, reserved, CA public key, and CA signature
+		if (!read_ssh_string(fields)) {
+			return {};
+		}
+	}
+	if (!fields.empty()) {
+		return {};
+	}
+
+	return std::make_shared<SshUserCertificate>(SshUserCertificate{std::move(blob), std::move(public_key_blob), key_algorithm});
+}
+
+class CertifiedKey final : public fz::ssh::private_key
+{
+public:
+	CertifiedKey(std::string_view blob, std::string_view signature_algorithm, std::shared_ptr<fz::ssh::private_key_info> key)
+		: key_(std::move(key)), signature_algorithm_(signature_algorithm), algorithm_(signature_algorithm)
+	{
+		algorithm_ += certificate_suffix;
+		pub_.append(blob);
+	}
+
+	std::unique_ptr<fz::ssh::private_key> clone() const override
+	{
+		return std::make_unique<CertifiedKey>(pubkey_blob(), signature_algorithm_, key_);
+	}
+
+	std::string_view name() const override { return algorithm_; }
+
+	bool sign(std::basic_string_view<uint8_t> const& data, std::string_view algorithm, fz::event_handler& handler) override
+	{
+		auto signer = dynamic_cast<fz::ssh::concrete_private_key*>(key_->privkey_.get());
+		if (!signer || algorithm != algorithm_) {
+			return false;
+		}
+		// The request uses the certificate algorithm, while the signature uses the underlying key algorithm.
+		auto signature = signer->sign(data, signature_algorithm_);
+		if (signature.empty()) {
+			return false;
+		}
+		handler.send_event<fz::ssh::signature_event>(*this, std::move(signature));
+		return true;
+	}
+
+private:
+	std::shared_ptr<fz::ssh::private_key_info> key_;
+	std::string_view signature_algorithm_;
+	std::string algorithm_;
+};
+
 bool method_available(std::string_view const& methods, std::string_view method)
 {
 	for (auto m : fz::strtokenizer(methods, ","sv, true)) {
@@ -54,6 +179,7 @@ bool SshAuth::load_keys()
 	auto names = credentials_.keyFile_;
 	names += '\n';
 	names += controlSocket_.GetEngine().GetOptions().get_string(OPTION_SFTP_KEYFILES);
+	auto const certificate_file = server_.GetExtraParameter("ssh_certificate_file"sv);
 	std::set<std::wstring> seen_names;
 	for (auto k : fz::strtokenizer(names, L"\r\n"sv, true)) {
 		if (!seen_names.emplace(k).second) {
@@ -71,12 +197,41 @@ bool SshAuth::load_keys()
 			continue;
 		}
 
-		for (auto& i : infos) {
-			if (i.pubkey_ && !used_keys_.emplace(i.pubkey_->pubkey_blob()).second) {
-				continue;
+		bool const explicit_certificate = !certificate_file.empty() && k == credentials_.keyFile_;
+		auto const path = explicit_certificate ? certificate_file : std::wstring(k) + L"-cert.pub";
+		std::shared_ptr<SshUserCertificate const> certificate;
+		fz::buffer certificate_data;
+		auto const result = fz::read_file(fz::to_native(path), certificate_data, 128 * 1024);
+		if (result) {
+			certificate = parse_user_certificate(certificate_data.to_view());
+			if (!certificate) {
+				log(logmsg::error, _("The file '%s' does not contain a supported OpenSSH user certificate."), path);
 			}
+		}
+		else if (explicit_certificate || result.error_ != fz::result::nofile) {
+			log(logmsg::error, _("Could not read SSH certificate file '%s'."), path);
+		}
+
+		bool matched{};
+		for (auto& i : infos) {
 			i.name_ = fz::to_utf8(k);
-			keys_.emplace_back(std::move(i));
+			auto info = std::make_shared<fz::ssh::private_key_info>(std::move(i));
+			if (certificate && (!info->pubkey_ || info->pubkey_->pubkey_blob() == certificate->public_key_blob_)) {
+				matched = true;
+				if (certificate->key_algorithm_ == "ssh-rsa"sv) {
+					keys_.push_back({info, certificate, "rsa-sha2-512"sv});
+					keys_.push_back({info, certificate, "rsa-sha2-256"sv});
+				}
+				else {
+					keys_.push_back({info, certificate, certificate->key_algorithm_});
+				}
+			}
+			if (!info->pubkey_ || used_keys_.emplace(info->pubkey_->pubkey_blob()).second) {
+				keys_.push_back({std::move(info), {}, {}});
+			}
+		}
+		if (certificate && !matched) {
+			log(logmsg::error, _("SSH certificate '%s' does not match the private key in '%s'."), path, k);
 		}
 	}
 
@@ -111,7 +266,19 @@ bool SshAuth::auth_with_key()
 	while (!keys_.empty()) {
 		method_ = "publickey"sv;
 
-		auto& key = keys_.back();
+		auto const& candidate = keys_.back();
+		auto const& key = *candidate.info_;
+		if (candidate.certificate_) {
+			if (key.pubkey_ && key.pubkey_->pubkey_blob() != candidate.certificate_->public_key_blob_) {
+				keys_.pop_back();
+				continue;
+			}
+			tried_key_ = true;
+			log(logmsg::command, _("Authenticating with SSH certificate"));
+			auth_with_certificate(false);
+			return true;
+		}
+
 		if (key.pubkey_) {
 			tried_key_ = true;
 			used_keys_.emplace(key.pubkey_->pubkey_blob());
@@ -130,6 +297,15 @@ bool SshAuth::auth_with_key()
 	}
 
 	return false;
+}
+
+void SshAuth::auth_with_certificate(bool with_signature)
+{
+	auto const& key = keys_.back();
+	std::unique_ptr<fz::ssh::private_key> identity = std::make_unique<CertifiedKey>(
+		key.certificate_->blob_, key.signature_algorithm_, key.info_);
+	// With no explicit algorithm, fzssh uses the identity's name in the authentication request.
+	ssh_->auth_with_key(identity, with_signature);
 }
 
 void SshAuth::on_auth_requested(fz::ssh::client* ssh, std::string const& methods, bool is_continuation)
@@ -256,10 +432,10 @@ void SshAuth::on_agent_keys(fz::ssh::agent_connection* conn, std::vector<std::un
 		if (!used_keys_.emplace(k->pubkey_blob()).second) {
 			continue;
 		}
-		fz::ssh::private_key_info i;
-		i.privkey_ = std::move(k);
-		i.pubkey_ = i.privkey_->pubkey();
-		keys_.emplace_back(std::move(i));
+		auto info = std::make_shared<fz::ssh::private_key_info>();
+		info->privkey_ = std::move(k);
+		info->pubkey_ = info->privkey_->pubkey();
+		keys_.push_back({std::move(info), {}, {}});
 	}
 
 	set_keys_loaded();
@@ -274,7 +450,7 @@ void SshAuth::set_keys_loaded()
 
 	keys_loaded_ = true;
 	used_keys_.clear();
-	log(logmsg::debug_info, fztranslate("Loaded %u distinct key", "Loaded %u distinct keys", keys_.size()), keys_.size());
+	log(logmsg::debug_info, fztranslate("Prepared %u public key authentication option", "Prepared %u public key authentication options", keys_.size()), keys_.size());
 	std::reverse(keys_.begin(), keys_.end());
 }
 
@@ -288,13 +464,23 @@ void SshAuth::on_auth_pubkey_ok(fz::ssh::client* ssh)
 		return;
 	}
 
-	auto& key = keys_.back();
-	if (!key.privkey_) {
+	auto const& key = keys_.back();
+	if (!key.info_->privkey_) {
 		ask_key_password(false);
 		return;
 	}
 
-	ssh->auth_with_key(key.privkey_, true);
+	if (key.certificate_) {
+		if (key.info_->privkey_->pubkey_blob() != key.certificate_->public_key_blob_) {
+			log(logmsg::error, _("The SSH certificate does not match the private key in '%s'."), key.info_->name_);
+			on_auth_signature_failed(ssh);
+			return;
+		}
+		auth_with_certificate(true);
+	}
+	else {
+		ssh->auth_with_key(key.info_->privkey_, true);
+	}
 }
 
 void SshAuth::ask_key_password(bool repeated)
@@ -307,7 +493,7 @@ void SshAuth::ask_key_password(bool repeated)
 	auto req = std::make_unique<KeyfilePasswordRequest>(server_, handle_);
 	req->repeated_ = repeated;
 
-	auto const& info = keys_.back();
+	auto const& info = *keys_.back().info_;
 	if (info.pubkey_) {
 		req->fingerprint_ = info.pubkey_->fingerprint();
 		req->comment_ = info.pubkey_->comment_;
@@ -331,7 +517,7 @@ void SshAuth::set_password(std::string const& password)
 
 void SshAuth::set_keyfile_password(std::string const& password)
 {
-	if (keys_.empty() || keys_.back().privkey_) {
+	if (keys_.empty() || keys_.back().info_->privkey_) {
 		fail(FZ_REPLY_INTERNALERROR | FZ_REPLY_DISCONNECTED);
 		return;
 	}
@@ -340,18 +526,20 @@ void SshAuth::set_keyfile_password(std::string const& password)
 		return;
 	}
 
-	auto& info = keys_.back();
-	bool const try_pubkey = info.pubkey_ == nullptr;
-	if (!info.decrypt(password, &controlSocket_.logger())) {
+	auto& info = *keys_.back().info_;
+	auto const name = info.name_;
+	bool const decrypted = info.decrypt(password, &controlSocket_.logger());
+	info.name_ = name;
+	if (!decrypted) {
 		ask_key_password(true);
 		return;
 	}
 
-	if (try_pubkey) {
-		ssh_->auth_with_key(info.pubkey_);
+	if (tried_key_) {
+		on_auth_pubkey_ok(ssh_.get());
 	}
 	else {
-		ssh_->auth_with_key(info.privkey_, true);
+		next_auth();
 	}
 }
 

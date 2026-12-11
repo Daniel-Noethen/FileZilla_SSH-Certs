@@ -23,6 +23,7 @@
 
 #include <wx/dirdlg.h>
 #include <wx/filedlg.h>
+#include <wx/filename.h>
 #include <wx/gbsizer.h>
 #include <wx/hyperlink.h>
 #include <wx/statline.h>
@@ -108,6 +109,9 @@ struct GeneralSiteControls::impl final
 	wxStaticText* keyfile_desc_{};
 	wxTextCtrlEx* keyfile_{};
 	wxButton* keyfile_browse_{};
+	wxStaticText* certificate_file_desc_{};
+	wxTextCtrlEx* certificate_file_{};
+	wxButton* certificate_file_browse_{};
 	wxStaticText* extra_credentials_desc_{};
 	wxTextCtrlEx* extra_credentials_{};
 	wxStaticText* extra_extra_desc_{};
@@ -222,6 +226,18 @@ GeneralSiteControls::GeneralSiteControls(wxWindow & parent, DialogLayout const& 
 	row->Add(impl_->keyfile_browse_, lay.valign)->Show(false);
 
 	lay.gbNewRow(bag);
+	impl_->certificate_file_desc_ = new wxStaticText(&parent, nullID, _("SSH &certificate:"));
+	lay.gbAdd(bag, impl_->certificate_file_desc_, lay.valign)->Show(false);
+	row = lay.createFlex(0, 1);
+	row->AddGrowableCol(0);
+	lay.gbAdd(bag, row, lay.valigng);
+	impl_->certificate_file_ = new wxTextCtrlEx(&parent, nullID);
+	impl_->certificate_file_->SetHint(_("Optional. Defaults to the key path plus -cert.pub"));
+	row->Add(impl_->certificate_file_, lay.valigng)->Show(false);
+	impl_->certificate_file_browse_ = new wxButton(&parent, nullID, _("Browse..."));
+	row->Add(impl_->certificate_file_browse_, lay.valign)->Show(false);
+
+	lay.gbNewRow(bag);
 	impl_->extra_credentials_desc_ = new wxStaticText(&parent, nullID, L"");
 	lay.gbAdd(bag, impl_->extra_credentials_desc_, lay.valign)->Show(false);
 	impl_->extra_credentials_ = new wxTextCtrlEx(&parent, nullID, L"", wxDefaultPosition, wxDefaultSize, wxTE_PASSWORD);
@@ -289,8 +305,9 @@ GeneralSiteControls::GeneralSiteControls(wxWindow & parent, DialogLayout const& 
 		auto protocol = GetProtocol();
 
 		if (protocol == SFTP) {
-			wildcards = wxString::Format(L"%s|*.ppk|%s|*.pem|%s|%s",
-											  _("PPK files"), _("PEM files"), _("All files"), all);
+			// OpenSSH private keys often have no filename extension.
+			wildcards = wxString::Format(L"%s|%s|%s|*.ppk|%s|*.pem",
+											  _("All files"), all, _("PPK files"), _("PEM files"));
 		}
 		if (protocol == GOOGLE_CLOUD_SVC_ACC) {
 			wildcards = wxString::Format(L"%s|*.json|%s|%s", _("JSON files"), _("All files"), all);
@@ -330,6 +347,18 @@ GeneralSiteControls::GeneralSiteControls(wxWindow & parent, DialogLayout const& 
 			}
 		}
 	});
+
+	impl_->certificate_file_browse_->Bind(wxEVT_BUTTON, [this](wxEvent const&) {
+		wxString wildcards = wxString::Format(L"%s|*.pub|%s|%s", _("SSH certificate files"), _("All files"), wxFileSelectorDefaultWildcardStr);
+		wxFileName const keyfile(impl_->keyfile_->GetValue());
+		wxFileDialog dlg(&parent_, _("Choose an SSH certificate"), keyfile.GetPath(), wxString(), wildcards, wxFD_OPEN | wxFD_FILE_MUST_EXIST);
+		if (dlg.ShowModal() == wxID_OK) {
+			impl_->certificate_file_->ChangeValue(dlg.GetPath());
+#if USE_MAC_SANDBOX
+			OSXSandboxUserdirs::Get().AddFile(dlg.GetPath().ToStdWstring());
+#endif
+		}
+	});
 }
 
 GeneralSiteControls::~GeneralSiteControls()
@@ -350,6 +379,7 @@ void GeneralSiteControls::SetSite(Site const& site, bool)
 		impl_->pass_->SetHint(wxString());
 		impl_->account_->ChangeValue(wxString());
 		impl_->keyfile_->ChangeValue(wxString());
+		impl_->certificate_file_->ChangeValue(wxString());
 	}
 	else {
 		impl_->host_->ChangeValue(site.Format(ServerFormat::host_only));
@@ -421,6 +451,7 @@ void GeneralSiteControls::SetSite(Site const& site, bool)
 		}
 
 		impl_->keyfile_->ChangeValue(site.credentials.keyFile_);
+		impl_->certificate_file_->ChangeValue(site.server.GetExtraParameter("ssh_certificate_file"sv));
 
 		if (site.server.GetProtocol() == CLOUDFLARE_R2) {
 			auto region = site.server.GetExtraParameter("jurisdiction");
@@ -489,6 +520,10 @@ void GeneralSiteControls::SetControlVisibility(ServerProtocol protocol, LogonTyp
 	impl_->keyfile_desc_->Show((protocol == SFTP || protocol == GOOGLE_CLOUD_SVC_ACC) && type == LogonType::key);
 	impl_->keyfile_->Show((protocol == SFTP || protocol == GOOGLE_CLOUD_SVC_ACC) && type == LogonType::key);
 	impl_->keyfile_browse_->Show((protocol == SFTP || protocol == GOOGLE_CLOUD_SVC_ACC) && type == LogonType::key);
+	bool const show_certificate = protocol == SFTP && type == LogonType::key;
+	impl_->certificate_file_desc_->Show(show_certificate);
+	impl_->certificate_file_->Show(show_certificate);
+	impl_->certificate_file_browse_->Show(show_certificate);
 
 	wxString hostLabel = _("&Host:");
 	wxString hostHint;
@@ -854,6 +889,19 @@ bool GeneralSiteControls::UpdateSite(Site & site, bool silent)
 	}
 
 	site.server.ClearExtraParameters();
+	if (protocol == SFTP && logon_type == LogonType::key) {
+		auto const path = impl_->certificate_file_->GetValue();
+		if (!path.empty()) {
+			if (!wxFileName::FileExists(path)) {
+				if (!silent) {
+					impl_->certificate_file_->SetFocus();
+					wxMessageBoxEx(_("Could not find the SSH certificate file."), _("Site Manager - Invalid data"), wxICON_EXCLAMATION, wxGetTopLevelParent(&parent_));
+				}
+				return false;
+			}
+			site.server.SetExtraParameter("ssh_certificate_file"sv, path.ToStdWstring());
+		}
+	}
 
 	std::vector<ParameterTraits> const& parameterTraits = ExtraServerParameterTraits(protocol);
 	for (auto const& trait : parameterTraits) {
@@ -1060,6 +1108,8 @@ void GeneralSiteControls::SetControlState(bool predefined)
 	impl_->account_->Enable(!predefined && logonType_ == LogonType::account);
 	impl_->keyfile_->Enable(!predefined && logonType_ == LogonType::key);
 	impl_->keyfile_browse_->Enable(!predefined && logonType_ == LogonType::key);
+	impl_->certificate_file_->Enable(!predefined && logonType_ == LogonType::key);
+	impl_->certificate_file_browse_->Enable(!predefined && logonType_ == LogonType::key);
 
 	for (int i = 0; i < ParameterSection::section_count; ++i) {
 		for (auto & param : extraParameters_[i]) {

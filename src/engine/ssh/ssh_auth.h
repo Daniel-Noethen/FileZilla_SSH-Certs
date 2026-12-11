@@ -10,6 +10,8 @@
 #include <functional>
 #include <set>
 
+struct SshUserCertificate;
+
 class SshAuth final : public fz::event_handler
 {
 public:
@@ -47,6 +49,7 @@ private:
 	void next_auth();
 	bool load_keys();
 	bool auth_with_key();
+	void auth_with_certificate(bool with_signature);
 	void set_keys_loaded();
 	void ask_key_password(bool repeated);
 	void set_keyfile_password(std::string const& password);
@@ -68,7 +71,12 @@ private:
 	SuccessHandler const success_;
 	FailureHandler const failure_;
 
-	std::vector<fz::ssh::private_key_info> keys_;
+	struct Key {
+		std::shared_ptr<fz::ssh::private_key_info> info_;
+		std::shared_ptr<SshUserCertificate const> certificate_;
+		std::string_view signature_algorithm_;
+	};
+	std::vector<Key> keys_;
 	std::unique_ptr<fz::ssh::agent_connection> agent_;
 
 	std::string methods_;
