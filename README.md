@@ -6,6 +6,17 @@ This fork of FileZilla Client 3.72.1 adds OpenSSH user certificate authenticatio
 
 The [releases page](https://github.com/Daniel-Noethen/FileZilla_SSH-Certs/releases) has an Ubuntu 22.04 x86-64 package and a portable archive. Install the `.deb` with `sudo apt install ./filezilla-ssh-certs_3.72.1-1_amd64.deb` and start it with `filezilla-ssh-certs`. For the archive, extract it and run `./filezilla-ssh-certs` from the extracted directory.
 
+## AppImage
+
+For Ubuntu 24.04 and 26.04 x86-64, download the AppImage from the releases page.
+
+```sh
+chmod +x FileZilla-3.72.1-ssh-certs-x86_64.AppImage
+./FileZilla-3.72.1-ssh-certs-x86_64.AppImage
+```
+
+If FUSE is unavailable, launch with `--appimage-extract-and-run`. The AppImage bundles the image codecs needed for compatibility with newer Ubuntu releases.
+
 ## Connect with a certificate
 
 1. Open **Site Manager** and choose **SFTP** and **Key file**.

@@ -72,3 +72,44 @@ mkdir -p "$build_dir/filezilla"
 )
 "$source_dir/release/package-linux.sh" "$app" "$deps" "$sources" "$source_dir/dist"
 ```
+
+## AppImage
+
+Build an additional wxWidgets installation with its bundled image codecs, then run the AppImage packaging script. This avoids depending on release-specific system TIFF and JPEG library versions.
+
+```sh
+wx_appimage="$build_dir/wx-appimage-prefix"
+mkdir -p "$build_dir/wx-appimage"
+(
+    cd "$build_dir/wx-appimage"
+    "$sources/wxWidgets-3.2.9/configure" --prefix="$wx_appimage" --with-gtk=3 \
+        --disable-mediactrl --disable-webview --disable-stc --disable-html \
+        --disable-ribbon --disable-propgrid --disable-richtext \
+        --with-libtiff=builtin --with-libjpeg=builtin --with-libpng=builtin --with-regex=builtin
+    make -j"$jobs"
+    make install
+)
+```
+
+Download appimagetool 1.9.1 for x86-64 from AppImage/appimagetool and the x86-64 runtime from AppImage/type2-runtime. Extract appimagetool using `--appimage-extract` when FUSE is unavailable, then provide the extracted `squashfs-root/AppRun` as the tool path.
+
+```sh
+"$source_dir/release/package-appimage.sh" \
+    "$source_dir/dist/FileZilla-3.72.1-ssh-certs-linux-x86_64.tar.xz" \
+    "$wx_appimage" /path/to/appimagetool /path/to/runtime-x86_64 \
+    "$sources/wxWidgets-3.2.9" \
+    "$source_dir/dist/FileZilla-3.72.1-ssh-certs-x86_64.AppImage"
+```
+
+Make the AppImage executable and launch it. On systems with FUSE disabled, use `./FileZilla-3.72.1-ssh-certs-x86_64.AppImage --appimage-extract-and-run`.
+
+The published AppImage passed SSH certificate integration tests in Ubuntu 24.04 and 26.04 containers using extraction mode. It also passed the GUI and certificate tests on Ubuntu 22.04.
+
+The runtime source and libfuse source are provided in the separate AppImage runtime source archive. This build uses runtime commit fedfad5.
+
+The packaging tools used for this release have the following SHA-256 checksums.
+
+```text
+ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  appimagetool-x86_64.AppImage
+617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46  runtime-x86_64
+```
