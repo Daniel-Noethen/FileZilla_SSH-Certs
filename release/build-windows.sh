@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 source_dir=$(pwd -P)
+mkdir -p src/fzshellext/32 src/fzshellext/64
 autoreconf -fiv
 mkdir -p windows-build dist
 cd windows-build
