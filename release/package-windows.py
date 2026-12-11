@@ -44,10 +44,12 @@ licenses.mkdir(exist_ok=True)
 for package in sorted(packages):
     paths = subprocess.check_output(['pacman', '-Qlq', package], text=True).splitlines()
     for filename in paths:
-        if '/share/licenses/' in filename and Path(filename).is_file():
-            target = licenses / package / Path(filename).name
-            target.parent.mkdir(exist_ok=True)
-            shutil.copy2(filename, target)
+        if '/share/licenses/' in filename:
+            native = Path(subprocess.check_output(['cygpath', '-w', filename], text=True).strip())
+            if native.is_file():
+                target = licenses / package / native.name
+                target.parent.mkdir(exist_ok=True)
+                shutil.copy2(native, target)
 manifest = subprocess.check_output(['pacman', '-Q', *sorted(packages)], text=True)
 (bundle / 'DEPENDENCIES.txt').write_text(manifest, encoding='utf-8')
 (bundle / 'BUILD-COMMIT.txt').write_text(subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True), encoding='utf-8')
