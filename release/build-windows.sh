@@ -13,4 +13,4 @@ cd windows-build
 make -j"$(nproc)" MAYBE_FZSHELLEXT=
 make install MAYBE_FZSHELLEXT=
 cd "$source_dir"
-python release/package-windows.py windows-install "$MINGW_PREFIX" dist
+

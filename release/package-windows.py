@@ -52,7 +52,7 @@ for package in sorted(packages):
                 shutil.copy2(native, target)
 manifest = subprocess.check_output(['pacman', '-Q', *sorted(packages)], text=True)
 (bundle / 'DEPENDENCIES.txt').write_text(manifest, encoding='utf-8')
-(bundle / 'BUILD-COMMIT.txt').write_text(subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True), encoding='utf-8')
+(bundle / 'BUILD-COMMIT.txt').write_text(os.environ.get('GITHUB_SHA', 'local build') + '\n', encoding='utf-8')
 (bundle / 'fzssh-NOTICE.txt').write_text('This software incorporates components from fzssh, copyright (c) 2025-2026 Tim Kosse and Business Follows Srl.\n', encoding='utf-8')
 for binary in [bundle / 'filezilla.exe', *bundle.glob('*.dll')]:
     subprocess.run(['strip', '--strip-unneeded', str(binary)], check=True)

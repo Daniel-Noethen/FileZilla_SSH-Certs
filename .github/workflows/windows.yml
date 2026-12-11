@@ -38,6 +38,16 @@ jobs:
       - name: Build and package
         if: inputs.test_build_run == ''
         run: bash release/build-windows.sh
+      - name: Preserve installed Windows binaries
+        if: inputs.test_build_run == ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: Windows-installed-binaries
+          path: windows-install
+          if-no-files-found: error
+      - name: Package Windows ZIP
+        if: inputs.test_build_run == ''
+        run: python release/package-windows.py windows-install "$MINGW_PREFIX" dist
       - name: Upload Windows build
         if: inputs.test_build_run == ''
         uses: actions/upload-artifact@v4
