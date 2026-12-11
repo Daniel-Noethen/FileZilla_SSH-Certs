@@ -19,6 +19,7 @@ jobs:
           install: >-
             base-devel
             mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-autotools
             mingw-w64-ucrt-x86_64-pkgconf
             mingw-w64-ucrt-x86_64-boost
             mingw-w64-ucrt-x86_64-fzssh

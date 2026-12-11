@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 source_dir=$(pwd -P)
+autoreconf -fiv
 mkdir -p windows-build dist
 cd windows-build
 "$source_dir/configure" --prefix="$source_dir/windows-install" \
