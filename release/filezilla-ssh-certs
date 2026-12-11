@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+launcher=$(readlink -f -- "$0")
+root=$(dirname -- "$launcher")
+export FZ_DATADIR="$root/share/filezilla"
+exec "$root/bin/filezilla" "$@"
