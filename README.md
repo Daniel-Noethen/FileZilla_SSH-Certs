@@ -17,6 +17,12 @@ chmod +x FileZilla-3.72.1-ssh-certs-x86_64.AppImage
 
 If FUSE is unavailable, launch with `--appimage-extract-and-run`. The AppImage bundles the image codecs needed for compatibility with newer Ubuntu releases.
 
+## Windows
+
+Download the Windows x64 ZIP from the releases page, extract the complete archive, and run `filezilla.exe`. The ZIP includes the runtime DLLs and targets Windows 10 and Windows 11. The executable is unsigned.
+
+[Windows build instructions](release/BUILD-WINDOWS.md) describe the native MSYS2 build and certificate integration tests.
+
 ## Connect with a certificate
 
 1. Open **Site Manager** and choose **SFTP** and **Key file**.
