@@ -61,5 +61,5 @@ with zipfile.ZipFile(archive, 'w', compression=zipfile.ZIP_DEFLATED) as zipped:
     for path in sorted(bundle.rglob('*')):
         if path.is_file():
             zipped.write(path, path.relative_to(output))
-(output / 'Windows-SHA256SUMS').write_text(hashlib.sha256(archive.read_bytes()).hexdigest() + '  ' + archive.name + '\n', encoding='utf-8')
+(output / 'Windows-SHA256SUMS').write_bytes((hashlib.sha256(archive.read_bytes()).hexdigest() + '  ' + archive.name + '\n').encode('utf-8'))
 print(f'Packaged {archive} with {len(list(bundle.glob("*.dll")))} DLLs')

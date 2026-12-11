@@ -68,7 +68,7 @@ jobs:
       - name: Verify executable on Windows
         shell: pwsh
         run: |
-          python -m pip install asyncssh pywinauto
+          python -m pip install asyncssh bcrypt pywinauto
           python release/test-windows.py dist/FileZilla-3.72.1-ssh-certs-win64/filezilla.exe
       - name: Upload diagnostics
         if: failure()
