@@ -10,7 +10,7 @@ cd windows-build
     --disable-shellext --disable-locales --disable-autoupdatecheck --disable-manualupdatecheck \
     --with-pugixml=builtin --with-wx-config="$MINGW_PREFIX/bin/wx-config-3.2" \
     CXXFLAGS='-O2' CFLAGS='-O2'
-make -j"$(nproc)"
-make install
+make -j"$(nproc)" MAYBE_FZSHELLEXT=
+make install MAYBE_FZSHELLEXT=
 cd "$source_dir"
 python release/package-windows.py windows-install "$MINGW_PREFIX" dist
